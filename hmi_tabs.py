@@ -600,7 +600,7 @@ def build_auto_tab(w):
     outer_layout.setContentsMargins(0, 0, 0, 0)
     w.auto_modes = QTabWidget()
     w.auto_mode_pages = []
-    for name in ('Automatic', 'Semi-Auto / approve each cut'):
+    for name in ('Automatic', 'Semi-Auto / approve each cut', 'Manual Saw (Carriage Only)'):
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 0)

@@ -34,7 +34,7 @@ class DirectControls(QObject):
         return (self.base_ready() and not self.intent and not d.pending and not d.manual_start
                 and d.data.get('CLAMP')=='0' and d.data.get('SAW')=='0' and d.data.get('TRIGGER')=='0'
                 and d.data.get('STATE') in ('OFF','READY')
-                and p.inputs.get('SAW_UP')=='0' and p.inputs.get('SAW_DOWN')=='1')
+                and (p.manual_saw_active or (p.inputs.get('SAW_UP')=='0' and p.inputs.get('SAW_DOWN')=='1')))
 
     def can_motion(self, kind='move'):
         ready=self.free_for_carriage() and (kind=='home' or self.owner.carriage_tab.x.get('POS_KNOWN')=='1')
@@ -44,7 +44,7 @@ class DirectControls(QObject):
 
     def can_actuator(self, action):
         d=self.owner.dry_run; p=self.owner.carriage_tab
-        if d.sequence or not self.base_ready() or self.intent or d.pending or d.manual_start:return False
+        if d.sequence or p.manual_saw_active or not self.base_ready() or self.intent or d.pending or d.manual_start:return False
         state=d.data.get('STATE')
         if action=='unpress':return d.data.get('TRIGGER')=='1'
         if action=='release' and d.data.get('RELEASE_READY')=='1':return True

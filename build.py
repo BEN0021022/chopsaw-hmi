@@ -88,7 +88,7 @@ def write_manifest(version):
     MANIFEST.write_text(json.dumps({'version': version, 'source_commit': commit,
         'source_dirty': dirty, 'exe': DIST_EXE.name,
         'sha256': hashlib.sha256(DIST_EXE.read_bytes()).hexdigest(),
-        'firmware': '0.27.0 / CARRIAGE_V20; separate manual flash',
+        'firmware': '0.28.0 / CARRIAGE_V20; separate manual flash',
         'python': sys.version,
         'dependencies': subprocess.check_output([sys.executable, '-m', 'pip', 'freeze'], text=True).splitlines(),
         'firmware_tree': subprocess.check_output(['git', 'rev-parse', 'HEAD:firmware/chopsaw_controller'], cwd=ROOT, text=True).strip()}, indent=2), encoding='utf-8')

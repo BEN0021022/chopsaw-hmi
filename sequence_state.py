@@ -22,6 +22,7 @@ class SequenceStage(StrEnum):
     MOVE = "MOVE"
     DISARM = "DISARM"
     WAIT_CUT_APPROVAL = "WAIT_CUT_APPROVAL"
+    WAIT_MANUAL_CUT = "WAIT_MANUAL_CUT"
     CLAMP = "CLAMP"
     SAW_ACK = "SAW_ACK"
     SAW_WAIT = "SAW_WAIT"
@@ -76,6 +77,7 @@ POSITIONING_STAGES = frozenset({
 
 CUT_CYCLE_STAGES = frozenset({
     SequenceStage.WAIT_CUT_APPROVAL,
+    SequenceStage.WAIT_MANUAL_CUT,
     SequenceStage.CLAMP,
     SequenceStage.SAW_ACK,
     SequenceStage.SAW_WAIT,
@@ -122,6 +124,7 @@ class SequenceState:
     next_index: int = 0
     board: int = 1
     semi: bool = False
+    manual_saw: bool = False
     repeat: bool = False
     clear_between: bool = True
     clear_end: bool = False

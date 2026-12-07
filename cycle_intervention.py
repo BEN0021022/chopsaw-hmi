@@ -30,6 +30,7 @@ class CycleIntervention:
             and self.dry.sequence.stage in (
                 SequenceStage.PAUSED,
                 SequenceStage.WAIT_CUT_APPROVAL,
+                SequenceStage.WAIT_MANUAL_CUT,
                 SequenceStage.FAULT_RECOVERY,
             )
         )
@@ -125,6 +126,7 @@ class CycleIntervention:
         elif stage in (
             SequenceStage.DISARM,
             SequenceStage.WAIT_CUT_APPROVAL,
+            SequenceStage.WAIT_MANUAL_CUT,
             SequenceStage.WAIT_OPERATOR_CUT,
             SequenceStage.CLAMP,
             SequenceStage.OPERATOR_ARM,
@@ -273,7 +275,7 @@ class CycleIntervention:
             or p.stopping
             or d.owner.direct_controls.intent
             or not c.carriage_idle
-            or not c.saw_up
+            or (not c.saw_up and not c.manual_saw)
             or not c.clamps_off
             or not c.trigger_off
             or not c.reference_known

@@ -60,6 +60,7 @@ def main():
     subprocess.run([sys.executable, str(root / "test_homing_settings.py"), str(server)], check=True, cwd=root)
     subprocess.run([sys.executable, str(root / "test_startup_profiles.py"), str(server)], check=True, cwd=root)
     subprocess.run([sys.executable, str(root / "test_second_clamp.py"), str(server)], check=True, cwd=root)
+    subprocess.run([sys.executable, str(root / "test_manual_saw_mode.py"), str(server)], check=True, cwd=root)
     subprocess.run([sys.executable, str(root / "test_wheel_guard.py")], check=True, cwd=root)
 
 

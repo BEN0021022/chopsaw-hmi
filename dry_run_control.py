@@ -11,7 +11,7 @@ from PyQt6.QtWidgets import QWidget, QVBoxLayout, QLabel
 from sensor_bench.protocol import parse_line
 from simulator import VirtualController
 from supervision_ui import SupervisionAdapter
-from automation_supervision import Decision, Outcome, plan_board_feed, assess_manual_cycle
+from automation_supervision import Decision, Outcome, Span, plan_board_feed, assess_manual_cycle
 from cycle_diagnostics import CycleDiagnostics
 from cycle_intervention import CycleIntervention
 from sequence_state import (
@@ -125,17 +125,59 @@ class NativeDryRun(QObject):
     def fresh(self):
         return self.native() and self.compatible and self.received is not None and time.monotonic()-self.received <= 2
 
+    def is_manual_saw_selected(self):
+        if self.sequence:
+            return bool(self.sequence.manual_saw)
+        return bool(getattr(self.owner, 'auto_modes', None) and self.owner.auto_modes.currentIndex() == 2)
+
+    def safe_link_for_manual_cut(self):
+        """Link/fault check while carriage is disarmed and operator cuts or loads by hand."""
+        p = self.owner.carriage_tab
+        return (
+            self.fresh()
+            and self.authorized
+            and not self.local_fault
+            and p.ready_link()
+            and p.fresh('INPUTS')
+            and not p.local_fault
+            and p.x.get('FAULT') == 'NONE'
+            and p.safety.get('FAULT') == 'NONE'
+            and p.x.get('ALARM_RAW') == '1'
+            and p.inputs.get('SAW_UP') in ('0', '1')
+            and p.inputs.get('SAW_DOWN') in ('0', '1')
+            and p.inputs.get('CL57T_ALM') == '1'
+            and not (p.inputs.get('SAW_UP') == p.inputs.get('SAW_DOWN') == '0')
+            and self.data.get('FAULT') == 'NONE'
+            and self.data.get('STATE') == 'OFF'
+            and self.data.get('ARMED') == '0'
+            and not p.armed
+        )
+
+    def _in_manual_hand_window(self):
+        return bool(
+            self.sequence
+            and self.sequence.manual_saw
+            and self.sequence.stage in (
+                SequenceStage.WAIT_MANUAL_CUT,
+                SequenceStage.WAIT_NEW_BOARD,
+                SequenceStage.BOARD_TOO_SHORT,
+            )
+        )
+
     def safe_link(self, require_consent=True):
         p=self.owner.carriage_tab
+        carriage_only = p.manual_saw_active
         return (self.fresh() and (not require_consent or self.authorized) and not self.local_fault and p.ready_link()
                 and p.fresh('INPUTS') and not p.local_fault and p.x.get('FAULT')=='NONE'
-                and p.safety.get('FAULT')=='NONE' and p.safety.get('DOOR_CLOSED')=='1'
-                and p.inputs.get('FENCE_DOOR')=='0' and p.x.get('ALARM_RAW')=='1'
+                and p.safety.get('FAULT')=='NONE'
+                and (carriage_only or (p.safety.get('DOOR_CLOSED')=='1' and p.inputs.get('FENCE_DOOR')=='0'))
+                and p.x.get('ALARM_RAW')=='1'
                 and p.inputs.get('SAW_UP') in ('0','1')
                 and p.inputs.get('SAW_DOWN') in ('0','1')
                 and p.inputs.get('CL57T_ALM') in ('0','1')
                 and p.inputs.get('CL57T_ALM')=='1'
-                and not (p.inputs.get('SAW_UP')==p.inputs.get('SAW_DOWN')=='0')
+                and (carriage_only or not (p.inputs.get('SAW_UP')==p.inputs.get('SAW_DOWN')=='0'))
+                and (not carriage_only or (self.data.get('STATE')=='OFF' and self.data.get('ARMED')=='0'))
                 and self.data.get('FAULT')=='NONE')
 
     def settings_match(self):
@@ -162,7 +204,7 @@ class NativeDryRun(QObject):
 
     def can_enable_manual(self):
         p=self.owner.carriage_tab
-        return (self.safe_link(False) and not self.pending and not self.manual_start and not self.auto_start and not self.sequence
+        return (not p.manual_saw_active and self.safe_link(False) and not self.pending and not self.manual_start and not self.auto_start and not self.sequence
                 and not self.awaiting_stop and not p.armed and not p.pending and not p.profile_pending
                 and self.data.get('STATE')=='OFF' and p.x.get('REMAINING')=='0'
                 and p.inputs.get('SAW_UP')=='0' and p.inputs.get('SAW_DOWN')=='1')
@@ -366,17 +408,18 @@ class NativeDryRun(QObject):
         if not message: return
         f=message.fields
         if message.kind=='BENCH_HELLO':
-            compatible=(self.owner.carriage_tab.compatible and f.get('FW') in ('0.22.0','0.23.0','0.24.0','0.25.0','0.26.0','0.27.0')
+            compatible=(self.owner.carriage_tab.compatible and f.get('FW') in ('0.22.0','0.23.0','0.24.0','0.25.0','0.26.0','0.27.0','0.28.0')
                         and f.get('DRY_RUN')=='UNLOADED_V6' and f.get('BLADE_LOCK')=='UNPLUGGED_CYCLE'
                         and f.get('TRIGGER_TEST')=='HOLD_V1' and f.get('CYCLE')=='CLAMP_TRIGGER_TRAVEL_V1'
                         and f.get('OPERATOR_CUT')=='UNCLAMPED_ONESHOT_V1')
             if self.compatible and not compatible: self.stop('Controller pneumatic identity changed')
             self.compatible=compatible
-            compatible=compatible and (f.get('FW') not in ('0.25.0','0.26.0','0.27.0') or (self.owner.carriage_tab.continuous_supported() and self.owner.carriage_tab.parallel_supported()))
-            compatible=compatible and (f.get('FW') not in ('0.26.0','0.27.0') or self.owner.carriage_tab.automatic_return_supported())
-            compatible=compatible and (f.get('FW')!='0.27.0' or f.get('RECOVERY')=='COUNTED_STOP_V1')
+            compatible=compatible and (f.get('FW') not in ('0.25.0','0.26.0','0.27.0','0.28.0') or (self.owner.carriage_tab.continuous_supported() and self.owner.carriage_tab.parallel_supported()))
+            compatible=compatible and (f.get('FW') not in ('0.26.0','0.27.0','0.28.0') or self.owner.carriage_tab.automatic_return_supported())
+            compatible=compatible and (f.get('FW') not in ('0.27.0','0.28.0') or f.get('RECOVERY')=='COUNTED_STOP_V1')
+            compatible=compatible and (f.get('FW')!='0.28.0' or self.owner.carriage_tab.manual_saw_supported)
             self.compatible=compatible
-            supported=compatible and f.get('FW') in ('0.24.0','0.25.0','0.26.0','0.27.0') and f.get('SECOND_CLAMP')=='D18_MASK_V1'
+            supported=compatible and f.get('FW') in ('0.24.0','0.25.0','0.26.0','0.27.0','0.28.0') and f.get('SECOND_CLAMP')=='D18_MASK_V1'
             if self.second_supported and not supported:self.stop('Second-clamp capability changed')
             self.second_supported=supported
         elif message.kind=='BENCH_DRY':
@@ -540,7 +583,8 @@ class NativeDryRun(QObject):
         self.sync()
         now=time.monotonic()
         if self.native() and not self.intervention.recovering() and (self.data.get('ARMED')=='1' or self.sequence):
-            if not self.safe_link():
+            link_ok = self.safe_link_for_manual_cut() if self._in_manual_hand_window() else self.safe_link()
+            if not link_ok:
                 if not self.local_fault: self.stop(self.feedback_problem())
             elif not self.awaiting_stop and now-self.last_keepalive>=.25 and self.data.get('ARMED')=='1':
                 self.owner.send_command('KEEPALIVE'); self.last_keepalive=now
@@ -558,10 +602,16 @@ class NativeDryRun(QObject):
                 elif self.auto_start == 'off' and now - self.auto_start_at > 2:
                     self.stop('Auto stop acknowledgment timed out')
                 elif self.auto_start == 'off' and self.data.get('STATE') == 'OFF':
-                    self.auto_start = 'config'
-                    if not self.configure():
-                        self.stop('Auto timing load rejected')
-                elif self.auto_start == 'config' and self.data.get('CFG') == str(self.token):
+                    if self.is_manual_saw_selected():
+                        self.auto_start = 'profiles'
+                    else:
+                        self.auto_start = 'config'
+                        if not self.configure():
+                            self.stop('Auto timing load rejected')
+                elif (
+                    self.auto_start == 'profiles'
+                    or (self.auto_start == 'config' and self.data.get('CFG') == str(self.token))
+                ):
                     prepared = self.owner.prepare_saved_profiles()
                     if prepared is None:
                         return
@@ -654,6 +704,38 @@ class NativeDryRun(QObject):
             and self.supervision.review().proceeds
         )
 
+    def can_complete_manual_cut(self):
+        p = self.owner.carriage_tab
+        s = self.sequence
+        return bool(
+            s
+            and s.manual_saw
+            and s.stage == SequenceStage.WAIT_MANUAL_CUT
+            and self.safe_link(False)
+            and (p.manual_saw_active or (p.inputs.get('SAW_UP') == '0' and p.inputs.get('SAW_DOWN') == '1'))
+            and not self.pending
+            and not p.armed
+            and not p.pending
+            and not p.profile_pending
+            and p.x.get('REMAINING') == '0'
+            and not self.owner.direct_controls.intent
+            and self.data.get('STATE') == 'OFF'
+            and self.data.get('ARMED') == '0'
+        )
+
+    def complete_manual_cut(self):
+        if not self.can_complete_manual_cut():
+            return False
+        s = self.sequence
+        self.supervision.coordinator.cut_completed()
+        s.index = s.next_index if s.index == -1 else s.index + 1
+        s.next_index = s.index
+        self.progress_index = s.next_index
+        s.adjusted_length = None
+        s.transition(SequenceStage.NEXT_ACTION)
+        self.changed.emit()
+        return True
+
     def waiting_for_board(self):
         return bool(self.sequence and self.sequence.stage in (SequenceStage.WAIT_NEW_BOARD, SequenceStage.BOARD_TOO_SHORT))
 
@@ -674,7 +756,7 @@ class NativeDryRun(QObject):
                 and p.x.get('POS_KNOWN')=='1' and p.x.get('REMAINING')=='0'
                 and self.data.get('STATE') in ('OFF','READY') and self.data.get('CLAMP')=='0'
                 and self.data.get('TRIGGER')=='0' and self.data.get('CYCLE')=='0'
-                and p.inputs.get('SAW_UP')=='0' and p.inputs.get('SAW_DOWN')=='1'
+                and (p.manual_saw_active or (p.inputs.get('SAW_UP')=='0' and p.inputs.get('SAW_DOWN')=='1'))
                 and p.inputs.get('BOARD_EDGE')=='1' and bool(self.owner.cut_list) and self.acquisition_command() is not None)
 
     def acquisition_command(self):
@@ -730,6 +812,7 @@ class NativeDryRun(QObject):
             next_index=previous.next_index if previous else 0,
             board=(previous.board if previous.reacquire else previous.board + 1) if previous else 1,
             semi=previous.semi if previous else self.owner.auto_modes.currentIndex() == 1,
+            manual_saw=previous.manual_saw if previous else self.owner.auto_modes.currentIndex() == 2,
             repeat=previous.repeat if previous else self.owner.repeat_pattern.isChecked(),
             clear_between=previous.clear_between if previous else self.owner.clear_between_boards.isChecked(),
             clear_end=previous.clear_end if previous else self.owner.clear_at_list_end.isChecked(),
@@ -750,9 +833,11 @@ class NativeDryRun(QObject):
 
     def can_start(self):
         p=self.owner.carriage_tab
+        manual_saw = self.is_manual_saw_selected()
         return not (not self.supervision.coordinator.geometry.verified or not self.safe_link() or self.awaiting_stop or self.pending or
-                (self.sequence and not self.waiting_for_board()) or not self.batch_unchanged() or self.auto_start or self.manual_start or not self.settings_match() or
-                self.data.get('CFG')!=str(self.token) or not self.token or p.pending or p.profile_pending or p.stopping or
+                (self.sequence and not self.waiting_for_board()) or not self.batch_unchanged() or self.auto_start or self.manual_start or
+                (not manual_saw and (not self.settings_match() or self.data.get('CFG')!=str(self.token) or not self.token)) or
+                p.pending or p.profile_pending or p.stopping or
                 self.data.get('STATE')!='OFF' or p.armed or p.x.get('POS_KNOWN')!='1'
                 or not p.consent.isChecked() or p.x.get('CONFIGURED')!='1'
                 or p.inputs.get('BOARD_EDGE')!='1' or not self.owner.cut_list
@@ -813,7 +898,16 @@ class NativeDryRun(QObject):
         p = self.owner.carriage_tab
         if not s or self.pending or p.profile_pending:
             return
-        if not self.safe_link():
+        manual_hand = bool(
+            getattr(s, 'manual_saw', False)
+            and s.stage in (
+                SequenceStage.WAIT_MANUAL_CUT,
+                SequenceStage.WAIT_NEW_BOARD,
+                SequenceStage.BOARD_TOO_SHORT,
+            )
+        )
+        link_ok = self.safe_link_for_manual_cut() if manual_hand else self.safe_link()
+        if not link_ok:
             self.stop(self.feedback_problem())
             return
 
@@ -832,15 +926,22 @@ class NativeDryRun(QObject):
 
         if handled_exclusively or not self.sequence:
             return
-        label = (
-            f"SEARCH — Gentle approach, up to {int(s.edge_command.split()[1]) / 127.12:.2f} in; waiting for board detector"
-            if s.stage == SequenceStage.SEARCH
-            else str(s.stage)
-        )
-        self.message = (
-            f"Board {s.board}: {label} — "
-            f"{'truing' if s.index < 0 else 'cut ' + str(s.index + 1)}."
-        )
+        if s.manual_saw and s.stage in (SequenceStage.LOAD_ARM, SequenceStage.LOAD_WAIT):
+            self.message = (
+                f"Board {s.board}: Returning carriage to Load — finish your final cut by hand."
+                if p.manual_saw_active
+                else f"Board {s.board}: Returning carriage to Load (keep saw UP until carriage stops), then finish your final cut by hand."
+            )
+        else:
+            label = (
+                f"SEARCH — Gentle approach, up to {int(s.edge_command.split()[1]) / 127.12:.2f} in; waiting for board detector"
+                if s.stage == SequenceStage.SEARCH
+                else str(s.stage)
+            )
+            self.message = (
+                f"Board {s.board}: {label} — "
+                f"{'truing' if s.index < 0 else 'cut ' + str(s.index + 1)}."
+            )
         if time.monotonic() - s.at > 180:
             self.stop('Cycle phase exceeded 180 seconds')
 
@@ -921,6 +1022,16 @@ class NativeDryRun(QObject):
             return self._handle_disarm(s, p)
         return False
 
+    def _manual_saw_next_cut_fits(self, s: SequenceState, ctx) -> bool:
+        """Return True when another cut in the list fits this board after the positioned cut."""
+        if s.index + 1 >= len(s.cuts):
+            return False
+        if not ctx.material.located or not ctx.material.stock.near <= 0 <= ctx.material.stock.far:
+            return False
+        after_material = replace(ctx.material, stock=Span(0, ctx.material.stock.far))
+        decision = plan_board_feed(replace(ctx, material=after_material), s.cuts[s.index + 1], s.kerf)
+        return decision.proceeds and decision.code == 'FEED_TARGET_AVAILABLE'
+
     def _handle_disarm(self, s: SequenceState, p) -> bool:
         if s.index == -1 and p.continuous_supported():
             reference = self.supervision.context()
@@ -942,6 +1053,48 @@ class NativeDryRun(QObject):
             if not capacity.proceeds or capacity.code == 'NEXT_BOARD_REQUIRED':
                 self.acquisition_rejected(capacity, reference)
                 return True
+        if s.manual_saw:
+            ctx = self.supervision.context()
+            if ctx.position is None or ctx.geometry.pusher(ctx.position).near <= ctx.geometry.cut_keepout:
+                self.stop('Pusher reached blade keepout; manual cut blocked.')
+                return True
+            if s.index == -1:
+                s.transition(SequenceStage.WAIT_MANUAL_CUT)
+                self.message = (
+                    'Truing position ready. Make trim cut by hand, let saw return UP, '
+                    'then press Truing Cut Complete — Advance.'
+                )
+                self.changed.emit()
+                return True
+            if not self._manual_saw_next_cut_fits(s, ctx):
+                # Last cut that fits on this board (or end of list): automatically
+                # early-return carriage to Load while operator finishes cutting by hand.
+                s.index = s.index + 1
+                s.next_index = s.index
+                self.progress_index = s.next_index
+                s.adjusted_length = None
+                s.verify_clear_after_load = False
+                load_target = self.owner.native_load_target()
+                if load_target > ctx.position + 0.02:
+                    if not self.owner.send_command('XARM 1'):
+                        self.stop('Cannot arm early return to Load')
+                        return True
+                    s.transition(SequenceStage.LOAD_ARM)
+                    self.message = (
+                        f"Board {s.board}: Final cut positioned — returning carriage to Load "
+                        '(keep saw UP until carriage stops), then cut by hand.'
+                    )
+                else:
+                    s.transition(SequenceStage.DONE)
+                self.changed.emit()
+                return True
+            s.transition(SequenceStage.WAIT_MANUAL_CUT)
+            self.message = (
+                f'Cut {s.index + 1} ({s.cuts[s.index]:g}") positioned. '
+                'Cut by hand, let saw return UP, then press Cut Complete — Advance.'
+            )
+            self.changed.emit()
+            return True
         # Captured stock was translated by the real sensor+kerf advance.
         # Do not fabricate a new material origin to hide a truing mismatch.
         decision = self.supervision.review()
@@ -1009,6 +1162,28 @@ class NativeDryRun(QObject):
 
     def _advance_cut_cycle(self, s: SequenceState, p) -> bool:
         stage = s.stage
+        if stage == SequenceStage.WAIT_MANUAL_CUT:
+            action_label = 'Truing Cut Complete — Advance' if s.index < 0 else 'Cut Complete — Advance'
+            cut_label = 'Truing cut' if s.index < 0 else f'Cut {s.index + 1} ({s.cuts[s.index]:g}")'
+            if p.manual_saw_active:
+                self.message = (
+                    f'{cut_label} positioned (carriage disarmed, pneumatics locked OFF). '
+                    f'Make cut by hand, then press {action_label}.'
+                )
+                return True
+            saw_ready = p.inputs.get('SAW_UP') == '0' and p.inputs.get('SAW_DOWN') == '1'
+            door_closed = p.inputs.get('FENCE_DOOR') == '0' and p.safety.get('DOOR_CLOSED') == '1'
+            if not saw_ready or not door_closed:
+                self.message = (
+                    f'{cut_label} in progress — return saw UP and close guard door, '
+                    f'then press {action_label}.'
+                )
+            else:
+                self.message = (
+                    f'{cut_label} positioned. Cut by hand, let saw return UP, '
+                    f'then press {action_label}.'
+                )
+            return True
         if stage == SequenceStage.WAIT_CUT_APPROVAL:
             self.message = (
                 'Truing position ready. Press True-up / advance.'
@@ -1207,18 +1382,33 @@ class NativeDryRun(QObject):
                 self.progress_index = 0
             if s.next_index < len(s.cuts):
                 s.transition(SequenceStage.WAIT_NEW_BOARD)
-                self.message = f"Board {s.board} complete. Load the next board; next cut is {s.next_index + 1}. Press Start next board when ready."
+                self.message = (
+                    f"Board {s.board} complete — carriage at Load. Finish final cut by hand, load the next board (detector clear), "
+                    f"then press Continue cut list / next board (next cut: {s.next_index + 1})."
+                    if s.manual_saw
+                    else f"Board {s.board} complete. Load the next board; next cut is {s.next_index + 1}. Press Start next board when ready."
+                )
             else:
+                manual_saw = s.manual_saw
                 self.sequence = None
-                self.message = 'Cut list complete.'
+                self.message = (
+                    'Cut list complete — carriage returned to Load. Finish your final cut by hand.'
+                    if manual_saw
+                    else 'Cut list complete.'
+                )
             return True
         elif stage in (SequenceStage.BOARD_TOO_SHORT, SequenceStage.OPERATOR_REQUIRED) and s.acquisition_rejection:
             self.message = self.acquisition_rejection_message()
             return True
         elif stage in (SequenceStage.WAIT_NEW_BOARD, SequenceStage.BOARD_TOO_SHORT):
             self.message = (
-                f"Board {s.board}: waiting for suitable stock for cut {s.next_index + 1}. "
-                'Detector must be clear; press Start next board to acquire. '
+                (
+                    f"Board {s.board} complete — carriage at Load. Finish final cut by hand, load the next board (detector clear), "
+                    f"then press Continue cut list / next board (next cut: {s.next_index + 1}). "
+                    if s.manual_saw and stage == SequenceStage.WAIT_NEW_BOARD
+                    else f"Board {s.board}: waiting for suitable stock for cut {s.next_index + 1}. "
+                    'Detector must be clear; press Start next board to acquire. '
+                )
                 + ('Cut list/kerf changed; restore them or Stop to begin a new batch.' if not self.batch_unchanged() else '')
             )
             return True

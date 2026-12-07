@@ -22,7 +22,7 @@ void restart() {
   interlocks = bench::Interlocks{};
   dry = unloaded::DryRun{};
   commandLength = 0; discardCommand = false; testMode = TestMode::None;
-  xConfigured = xHomeSeenActive = xHomeVerified = false;
+  xConfigured = xManualSaw = xHomeSeenActive = xHomeVerified = false;
   xHomeActive = bench::StableAssertion{}; xHomeInactive = bench::StableAssertion{};
   xHoming = carriage::Homing{}; xPositionKnown = false; xHomeOffset = 0; xSoftMaxOffset = 0; xTargetOffset = 0; xAbsoluteMove = false; xProfile = 0; xRamp = carriage::MotionRamp{};
   xEdge = carriage::EdgeSearch{}; xEdgeValid = false;

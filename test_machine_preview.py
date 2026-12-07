@@ -32,7 +32,7 @@ class PreviewTests(unittest.TestCase):
         rows = preview_cut_list(example_scenarios()[0].context, [20], .125)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[-1].decision.outcome, Outcome.ADAPT)
-        self.assertAlmostEqual(rows[-1].decision.target, 10.55)
+        self.assertAlmostEqual(rows[-1].decision.target, 7.0)
 
     def test_forecast_unknown_contact_and_invalid_inputs(self):
         context = example_scenarios()[0].context

@@ -19,7 +19,7 @@
 
 namespace {
 
-constexpr char FIRMWARE_VERSION[] = "0.27.0";
+constexpr char FIRMWARE_VERSION[] = "0.28.0";
 constexpr uint8_t PROTOCOL_VERSION = 2;
 constexpr uint8_t MCP_ADDRESS = 0x27;
 constexpr uint8_t INA_ADDRESS = 0x40;
@@ -67,6 +67,7 @@ bool (&outputStates)[OUTPUT_COUNT] = interlocks.outputs;
 enum class TestMode { None, Pneumatic, Stepper, Homing, Edge, Acquisition };
 TestMode testMode = TestMode::None;
 bool xConfigured = false;
+bool xManualSaw = false;
 bool xHomeSeenActive = false;
 bool xHomeVerified = false;
 bench::StableAssertion xHomeActive, xHomeInactive;
@@ -129,17 +130,18 @@ void stopTests() {
 
 bool xReady() {
   return !dry.active() && !dry.failed() && xConfigured && digitalRead(HOME_PIN) == HIGH &&
-         digitalRead(CL57T_ALARM_PIN) == xAlarmNormal && interlocks.readyToArm();
+         digitalRead(CL57T_ALARM_PIN) == xAlarmNormal && interlocks.readyToArm(xManualSaw);
 }
 
 void applyOutputs() {
   for (uint8_t index = 0; index < OUTPUT_COUNT; ++index) {
-    const bool on = index == 2 ? (dry.armed && (dry.manualMode || dry.cycleRunning) && dry.trigger && !dry.failed()) :
+    const bool on = xManualSaw ? false :
+        index == 2 ? (dry.armed && (dry.manualMode || dry.cycleRunning) && dry.trigger && !dry.failed()) :
         dry.active() ? (index == 0 ? dry.saw : dry.mainClamp()) : outputStates[index];
     digitalWrite(OUTPUT_PINS[index], on ? HIGH : LOW);
   }
   // Never exposed as an unguarded bench OUT. Retain commanded holding on stop.
-  digitalWrite(SECOND_CLAMP_PIN,dry.secondEnabled() && dry.secondClamp() ? HIGH:LOW);
+  digitalWrite(SECOND_CLAMP_PIN, !xManualSaw && dry.secondEnabled() && dry.secondClamp() ? HIGH:LOW);
 }
 
 void commandFault() {
@@ -180,7 +182,7 @@ void updateSafety() {
       (!dry.returnHoldingReady() || dry.selectedMask!=xReturnHoldMask)) dry.trip("DRY_RETURN_HOLD_LOST",millis());
   interlocks.tick({digitalRead(FENCE_DOOR_PIN) == LOW,
                    digitalRead(SAW_UP_PIN) == LOW,
-                   digitalRead(SAW_DOWN_PIN) == LOW}, millis(),returnCut);
+                   digitalRead(SAW_DOWN_PIN) == LOW}, millis(), returnCut, xManualSaw);
   if (xReturnPending && dry.returnHoldingReady()) {
     if (!xPositionKnown || xHomeOffset!=xReturnStart || dry.selectedMask!=xReturnHoldMask || digitalRead(HOME_PIN)!=HIGH ||
         digitalRead(CL57T_ALARM_PIN)!=xAlarmNormal || !interlocks.arm(millis())) {
@@ -294,7 +296,7 @@ void publishHello() {
   Serial.println(",BOARD:TEENSY41,MAP:T41U5XBB_V2_20,MOTION:1,TEST_OUTPUTS:3,OUTPUT_MAP:AUX2_AUX1_FLOOD,INPUT_MAP:DOOR29_UP22_DOWN16,INTERLOCKS:DOOR_POSITION_V1,COMMISSIONING:UNLOADED_DRY_RUN,"
     "X_TEST:MANUAL_JOG_V1,X_MAP:STEP2_DIR3_EN40,X_APP:CARRIAGE_V20,HOME_PROFILE:EDITABLE_V1,TRUING:SENSOR_PLUS_TRIM_V1,MANUAL:DIRECT_ACTIONS_V1,CAL_SPI:127.12,MAX_JOG:254,BASE_RATE:40,MAX_RATE:20000,MAX_ACCEL:50000,"
     "PROFILES:EDITABLE_V1,HOME_CHECK:LEVEL_ONLY,HOMING:BOUNDED_V1,HOME_MAX:20594,HOME_REF:160.5,ABSOLUTE:REFERENCED_V1,MAX_MOVE:20594,EDGE_SEARCH:BOUNDED_V1,LOAD:FAST_V1,"
-    "DRY_RUN:UNLOADED_V6,BLADE_LOCK:UNPLUGGED_CYCLE,TRIGGER_TEST:HOLD_V1,CYCLE:CLAMP_TRIGGER_TRAVEL_V1,OPERATOR_CUT:UNCLAMPED_ONESHOT_V1,SECOND_CLAMP:D18_MASK_V1,FEED:CONTINUOUS_ACQUIRE_V1,PARALLEL_RETURN:UNPLUGGED_OPERATOR_V1,AUTO_RETURN:CLAMPED_LAST_CUT_V1,RECOVERY:COUNTED_STOP_V1");
+    "DRY_RUN:UNLOADED_V6,BLADE_LOCK:UNPLUGGED_CYCLE,TRIGGER_TEST:HOLD_V1,CYCLE:CLAMP_TRIGGER_TRAVEL_V1,OPERATOR_CUT:UNCLAMPED_ONESHOT_V1,SECOND_CLAMP:D18_MASK_V1,FEED:CONTINUOUS_ACQUIRE_V1,PARALLEL_RETURN:UNPLUGGED_OPERATOR_V1,AUTO_RETURN:CLAMPED_LAST_CUT_V1,RECOVERY:COUNTED_STOP_V1,MANUAL_SAW:CARRIAGE_ONLY_V1");
 }
 
 void publishPinMap() {
@@ -353,13 +355,13 @@ void publishSafety() {
   Serial.print(",SAW_POSITION:");
   Serial.print(interlocks.position());
   Serial.print(",READY:");
-  Serial.print(!dry.active() && !dry.failed() && interlocks.readyToArm() ? 1 : 0);
+  Serial.print(!dry.active() && !dry.failed() && interlocks.readyToArm(xManualSaw) ? 1 : 0);
   Serial.print(",RESET_READY:");
-  Serial.print(!dry.active() && interlocks.readyToReset() ? 1 : 0);
+  Serial.print(!dry.active() && interlocks.readyToReset(xManualSaw) ? 1 : 0);
   Serial.print(",FAULT:");
   Serial.print(dry.failed() ? dry.fault : interlocks.faultName());
   Serial.print(",BLOCKER:");
-  Serial.println(dry.failed() ? dry.fault : dry.active() ? "DRY_RUN_ACTIVE" : interlocks.blocker());
+  Serial.println(dry.failed() ? dry.fault : dry.active() ? "DRY_RUN_ACTIVE" : interlocks.blocker(xManualSaw));
 }
 
 void publishX() {
@@ -419,6 +421,7 @@ void publishX() {
   Serial.print(",SENSOR_OFFSET_MILLI:"); Serial.print(xSensorOffsetMilli);
   Serial.print(",TRIM_MILLI:"); Serial.print(xTrimMilli);
   Serial.print(",CAL_SPI:127.12,MOVE_ID:"); Serial.print(xMoveId);
+  Serial.print(",MANUAL_SAW:"); Serial.print(xManualSaw ? 1 : 0);
   Serial.print(",UP_MS:"); Serial.print(millis());
   Serial.print(",FAULT:"); Serial.println(dry.failed() ? dry.fault : interlocks.faultName());
 }
@@ -564,6 +567,7 @@ bool __attribute__((noinline)) handleDryCommand(const char *command) {
   if (strcmp(command,"DOFF")==0) { stopTests(); accepted=true; }
   else if (strcmp(command,"DTRELEASE")==0) { if (xReturnPermit) stopTests(); else if (dry.cycleRunning) dry.stop(millis()); else dry.releaseTrigger(); accepted=true; }
   else if (strcmp(command,"DRELEASE")==0) accepted=dry.releaseStopped(millis());
+  else if (xManualSaw) {}  // Pneumatics hard-locked OFF in Manual Saw (Carriage Only) mode
   else if (startsWith(command,"DRETURN ")) {
     accepted=unsignedArgs(command,"DRETURN ",3,args) && xReturnPermit && !xReturnCutUsed && args[2]==xMoveId &&
       outputsArmed && testMode==TestMode::Stepper && xDirection==1 && digitalRead(X_DIR_PIN)==HIGH &&
@@ -638,7 +642,9 @@ void __attribute__((noinline)) handleCommand(char *command) {
   } else if (strcmp(command, "STATUS") == 0) {
     publishStatus();
   } else if (strcmp(command, "ARM 1") == 0) {
-    if (!interlocks.arm(millis())) {
+    if (xManualSaw) {
+      Serial.println("BENCH_ERROR,CODE:MANUAL_SAW_LOCKED");
+    } else if (!interlocks.arm(millis())) {
       Serial.print("BENCH_ERROR,CODE:");
       Serial.println(interlocks.blocker());
     } else testMode = TestMode::Pneumatic;
@@ -649,7 +655,7 @@ void __attribute__((noinline)) handleCommand(char *command) {
     if ((dry.failed() || dry.active()) && !dry.reset(millis())) {
       Serial.println("BENCH_ERROR,CODE:DRY_RESET_NOT_READY"); publishDry(); return;
     }
-    if (!interlocks.reset()) Serial.println("BENCH_ERROR,CODE:RESET_NOT_READY");
+    if (!interlocks.reset(xManualSaw)) Serial.println("BENCH_ERROR,CODE:RESET_NOT_READY");
     applyOutputs();
     publishOutputs();
     publishSafety();
@@ -677,7 +683,8 @@ void __attribute__((noinline)) handleCommand(char *command) {
       return;
     }
     if (output == 2 && state == 1) { Serial.println("BENCH_ERROR,CODE:BLADE_LOCKED"); applyOutputs(); return; }
-    const char *error = state == 1 && (testMode == TestMode::Stepper || testMode == TestMode::Homing || testMode == TestMode::Edge || testMode==TestMode::Acquisition) ? "STEPPER_MODE_ACTIVE" :
+    const char *error = state == 1 && xManualSaw ? "MANUAL_SAW_LOCKED" :
+      state == 1 && (testMode == TestMode::Stepper || testMode == TestMode::Homing || testMode == TestMode::Edge || testMode==TestMode::Acquisition) ? "STEPPER_MODE_ACTIVE" :
       interlocks.requestOutput(static_cast<uint8_t>(output), state == 1, millis());
     applyOutputs();
     if (error) {
@@ -696,7 +703,7 @@ void __attribute__((noinline)) handleCommand(char *command) {
     } else if (outputsArmed || testMode != TestMode::None) {
       Serial.println("BENCH_ERROR,CODE:DISARM_FIRST");
     } else if (configure) {
-      if (digitalRead(CL57T_ALARM_PIN) != second || !interlocks.readyToArm()) {
+      if (digitalRead(CL57T_ALARM_PIN) != second || !interlocks.readyToArm(xManualSaw)) {
         Serial.println("BENCH_ERROR,CODE:X_CONFIG_NOT_READY");
       } else { xEnableLevel = first; xAlarmNormal = second; xConfigured = true; }
     } else {
@@ -707,8 +714,18 @@ void __attribute__((noinline)) handleCommand(char *command) {
     }
     publishX();
     publishDry();
+  } else if (strcmp(command, "XMANUAL 1") == 0 || strcmp(command, "XMANUAL 0") == 0) {
+    const bool enable = command[8] == '1';
+    if (outputsArmed || xRemaining || testMode != TestMode::None ||
+        interlocks.travel != bench::Travel::Idle || dry.active() || dry.failed()) {
+      Serial.println("BENCH_ERROR,CODE:DISARM_FIRST");
+    } else {
+      xManualSaw = enable;
+      applyOutputs();
+    }
+    publishOutputs(); publishSafety(); publishX(); publishDry();
   } else if (strcmp(command, "XARM 1") == 0) {
-    if (!xReady() || !interlocks.arm(millis())) {
+    if (!xReady() || !interlocks.arm(millis(), xManualSaw)) {
       Serial.println("BENCH_ERROR,CODE:X_NOT_READY");
     } else {
       xReturnPermit=xReturnCutUsed=xContinuousAcquire=false;
@@ -760,9 +777,9 @@ void __attribute__((noinline)) handleCommand(char *command) {
     if (sscanf(command + 6, "%d %c", &pulses, &extra) != 1 || pulses < 1 || pulses > carriage::Homing::MaxSearch) {
       commandFault(); Serial.println("BENCH_ERROR,CODE:BAD_HOME_LIMIT");
     } else if (outputsArmed || testMode != TestMode::None || !xConfigured ||
-               digitalRead(CL57T_ALARM_PIN) != xAlarmNormal || !interlocks.readyToArm()) {
+               digitalRead(CL57T_ALARM_PIN) != xAlarmNormal || !interlocks.readyToArm(xManualSaw)) {
       Serial.println("BENCH_ERROR,CODE:HOME_NOT_READY");
-    } else if (interlocks.arm(millis()) && xHoming.start(pulses, digitalRead(HOME_PIN) == LOW, millis())) {
+    } else if (interlocks.arm(millis(), xManualSaw) && xHoming.start(pulses, digitalRead(HOME_PIN) == LOW, millis())) {
       xEdgeValid = false;
       xPositionKnown = false; xHomeOffset = 0; xRemaining = 0;
       testMode = TestMode::Homing; ++xMoveId;

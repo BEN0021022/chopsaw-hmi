@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
 )
 from automation_supervision import AutomationCoordinator, Geometry, Clamp, Span, Context, Outcome
+from sequence_state import SequenceStage
 
 
 class SupervisionAdapter:
@@ -208,7 +209,8 @@ class SupervisionAdapter:
             fault_free=p.x.get('FAULT')=='NONE' and d.data.get('FAULT')=='NONE' and not p.local_fault and not d.local_fault,
             config_revision=self.coordinator.config_revision,
             holding_channels=(1,2) if d.second_supported and self.second_requested() and d.data.get('SECOND_ENABLED')=='1' else (1,),
-            held_channels=tuple(i for i,key in ((1,'MAIN_CLAMP'),(2,'SECOND_CLAMP')) if d.data.get(key)=='1'))
+            held_channels=tuple(i for i,key in ((1,'MAIN_CLAMP'),(2,'SECOND_CLAMP')) if d.data.get(key)=='1'),
+            manual_saw=p.manual_saw_active)
 
     def second_requested(self):
         return any(c.key=='outfeed' and c.installed and c.commissioned for c in self.coordinator.geometry.clamps)
@@ -243,7 +245,18 @@ class SupervisionAdapter:
     def observe(self, kind):
         p=self.owner.carriage_tab; d=self.owner.dry_run; c=self.context()
         if kind=='BENCH_X':
-            if not c.reference_known or p.x.get('FAULT')!='NONE' or (p.fresh('INPUTS') and p.inputs.get('FENCE_DOOR')!='0'):
+            guard_open = p.fresh('INPUTS') and p.inputs.get('FENCE_DOOR') != '0'
+            manual_cut_wait = bool(
+                p.manual_saw_active
+                or (
+                    d.sequence
+                    and d.sequence.manual_saw
+                    and d.sequence.stage == SequenceStage.WAIT_MANUAL_CUT
+                    and not p.armed
+                    and p.x.get('REMAINING') == '0'
+                )
+            )
+            if not c.reference_known or p.x.get('FAULT')!='NONE' or (guard_open and not manual_cut_wait):
                 if self.coordinator.material.located: self.coordinator.invalidate('Reference/fault/guard change; material must be reconciled.')
                 self.position=None; self.edge_key=None; return
             key=(p.x.get('MOVE_ID'),p.x.get('EDGE_MILLI'))

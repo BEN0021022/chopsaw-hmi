@@ -467,11 +467,48 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
         self.cut_history_warning.setVisible(bool(warning))
 
     # ---------- Auto Mode Sub-Tab & Approval ----------
+    def sync_manual_saw_mode(self):
+        """Sync Teensy 0.28.0 carriage-only manual-saw mode with the selected AUTO sub-tab."""
+        if self.active_controller().key != TEENSY_CARRIAGE:
+            self._manual_saw_sync_pending = None
+            return
+        p = self.carriage_tab
+        d = self.dry_run
+        if not p.manual_saw_supported or not p.ready_link() or not d.fresh():
+            return
+        want = self.auto_modes.currentIndex() == 2
+        if p.manual_saw_active == want:
+            self._manual_saw_sync_pending = None
+            return
+        if (
+            p.armed
+            or p.pending
+            or p.profile_pending
+            or p.stopping
+            or p.x.get('REMAINING') != '0'
+            or d.sequence
+            or d.auto_start
+            or d.manual_start
+            or d.pending
+            or d.awaiting_stop
+            or d.data.get('STATE') != 'OFF'
+            or d.data.get('ARMED') != '0'
+            or self.direct_controls.intent
+        ):
+            return
+        now = time.monotonic()
+        pending = getattr(self, '_manual_saw_sync_pending', None)
+        if pending and pending[0] == want and now - pending[1] < 1.0:
+            return
+        cmd = 'XMANUAL 1' if want else 'XMANUAL 0'
+        if self.send_command(cmd):
+            self._manual_saw_sync_pending = (want, now)
+
     def change_auto_page(self, index):
         d = self.dry_run
         if d.sequence:
-            if not d.intervention.manual_window():
-                index = int(d.sequence.semi)
+            if d.sequence.manual_saw != (index == 2) or not d.intervention.manual_window():
+                index = 2 if d.sequence.manual_saw else int(d.sequence.semi)
                 self.auto_modes.blockSignals(True)
                 self.auto_modes.setCurrentIndex(index)
                 self.auto_modes.blockSignals(False)
@@ -480,10 +517,13 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
                     d.intervention.pause()
                 d.sequence.semi = index == 1
         self.auto_mode_pages[index].layout().addWidget(self._auto_shared_panel)
+        self.sync_manual_saw_mode()
         self.refresh_teensy_tabs()
 
     def approve_auto_cut(self):
         d = self.dry_run
+        if d.sequence and d.sequence.stage == SequenceStage.WAIT_MANUAL_CUT:
+            return d.complete_manual_cut()
         if d.sequence and d.sequence.stage in (
             SequenceStage.WAIT_OPERATOR_CUT,
             SequenceStage.EARLY_RETURN_ARM,
@@ -1318,8 +1358,7 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
             and not p.profile_pending
             and p.x.get("FAULT") == "NONE"
             and p.safety.get("FAULT") == "NONE"
-            and p.safety.get("DOOR_CLOSED") == "1"
-            and p.safety.get("SAW_POSITION") == "UP"
+            and (p.manual_saw_active or (p.safety.get("DOOR_CLOSED") == "1" and p.safety.get("SAW_POSITION") == "UP"))
             and p.x.get("ALARM_RAW") == "1"
             and p.x.get("REMAINING") == "0"
             and profile in (1, 2, 3)
@@ -1344,6 +1383,7 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
         if not hasattr(self, "carriage_tab") or not hasattr(self, "settings_profile_combo"):
             return
         p = self.carriage_tab
+        self.sync_manual_saw_mode()
         self.refresh_homing_settings()
         self.refresh_live_health()
         self.refresh_auto_approval()
@@ -1473,10 +1513,12 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
             (not self.dry_run.sequence or self.dry_run.intervention.manual_window())
             and not self.dry_run.auto_start
         )
+        manual_saw_tab = self.auto_modes.currentIndex() == 2
         for checkbox in (self.repeat_pattern, self.clear_between_boards, self.clear_at_list_end):
             checkbox.setEnabled(
                 not self.dry_run.sequence
                 and not self.dry_run.auto_start
+                and (checkbox is self.repeat_pattern or not manual_saw_tab)
                 and (checkbox is not self.clear_at_list_end or not self.repeat_pattern.isChecked())
             )
         if hasattr(self, 'optimize_list_button'):
@@ -1490,6 +1532,8 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
         self.start_cycle_button.setText(
             'Continue cut list / next board'
             if self.dry_run.waiting_for_board()
+            else 'Start Manual Saw'
+            if manual_saw_tab
             else 'Start Semi-Auto'
             if self.auto_modes.currentIndex() == 1
             else 'Start Auto'
@@ -1584,7 +1628,9 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
         )
 
     def refresh_auto_approval(self):
-        semi = self.auto_modes.currentIndex() == 1
+        mode_index = self.auto_modes.currentIndex()
+        semi = mode_index == 1
+        manual_saw = mode_index == 2
         native = self.active_controller().key == TEENSY_CARRIAGE
         d = self.dry_run
         stage = d.sequence.stage if d.sequence else ''
@@ -1596,21 +1642,38 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
             SequenceStage.RETURN_CUT_ACK,
             SequenceStage.RETURN_CUT_WAIT,
         )
+        manual_wait = stage == SequenceStage.WAIT_MANUAL_CUT
         semi_wait = stage == SequenceStage.WAIT_CUT_APPROVAL or (
             d.intervention.paused() and bool(d.sequence.semi)
         )
-        if getattr(self, '_rendered_auto_mode', None) != semi:
+        mode_key = (mode_index, self.carriage_tab.manual_saw_active, self.carriage_tab.manual_saw_supported)
+        if getattr(self, '_rendered_auto_mode', None) != mode_key:
+            manual_note = (
+                'MANUAL SAW (CARRIAGE ONLY) — pneumatics locked OFF; door & saw sensors do not restrict carriage motion. Cut by hand, press Cut Complete to advance.'
+                if self.carriage_tab.manual_saw_active
+                else 'MANUAL SAW (CARRIAGE ONLY) — pneumatics OFF; flash Teensy 0.28.0 to allow open-door / saw-sensor-free carriage motion.'
+                if self.carriage_tab.ready_link() and not self.carriage_tab.manual_saw_supported
+                else 'MANUAL SAW (CARRIAGE ONLY) — pneumatics OFF; cut by hand, press Cut Complete to advance. Last cut on board auto-returns carriage.'
+            )
             self.auto_mode_label.setText(
-                'SEMI-AUTO — positions each cut; waits for your cut button.'
+                manual_note
+                if manual_saw
+                else 'SEMI-AUTO — positions each cut; waits for your cut button.'
                 if semi
                 else 'AUTOMATIC — positions, clamps and cycles each cut.'
             )
             self.auto_mode_label.setStyleSheet(
                 'font-weight:bold; padding:8px; border-left:3px solid '
-                + ('#f59e0b; color:#fcd34d;' if semi else '#38bdf8; color:#7dd3fc;')
+                + (
+                    '#10b981; color:#6ee7b7;'
+                    if manual_saw
+                    else '#f59e0b; color:#fcd34d;'
+                    if semi
+                    else '#38bdf8; color:#7dd3fc;'
+                )
             )
-            self._rendered_auto_mode = semi
-        self.operator_cut_button.setVisible(semi or waiting or semi_wait)
+            self._rendered_auto_mode = mode_key
+        self.operator_cut_button.setVisible(semi or manual_saw or waiting or semi_wait or manual_wait)
         attention = stage in (
             SequenceStage.EARLY_RETURN_ARM,
             SequenceStage.EARLY_RETURN_WAIT,
@@ -1622,18 +1685,29 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
             self.operator_cut_button.style().polish(self.operator_cut_button)
             self.operator_cut_button.update()
         self.operator_cut_button.setEnabled(
-            native and (d.can_confirm_operator_cut() if waiting else d.can_approve_cut())
+            native
+            and (
+                d.can_complete_manual_cut()
+                if (manual_saw or manual_wait)
+                else d.can_confirm_operator_cut()
+                if waiting
+                else d.can_approve_cut()
+            )
         )
         truing = bool(d.sequence and d.sequence.index < 0)
         self.operator_cut_button.setText(
-            'Wood secured / run cut'
+            ('Truing Cut Complete — Advance' if truing else 'Cut Complete — Advance')
+            if (manual_saw or manual_wait)
+            else 'Wood secured / run cut'
             if waiting
             else 'True-up / advance'
             if truing
             else 'Clamp / Cut / Advance'
         )
         self.operator_cut_button.setToolTip(
-            (
+            'Make your cut by hand, return the saw UP with guard closed, then press to advance to the next cut.'
+            if (manual_saw or manual_wait)
+            else (
                 'Press during the authorized Fast return to start this operator cut; both clamps stay OFF.'
                 if self.carriage_tab.parallel_supported()
                 else 'Available once the carriage stops. No saw stroke is queued during return.'
@@ -1641,7 +1715,7 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
             if waiting
             else 'Enabled when the cycle is waiting for cut approval. You can jog to adjust the positioned cut first.'
         )
-        approval_wait = waiting or semi_wait
+        approval_wait = waiting or semi_wait or manual_wait
         if approval_wait and not getattr(self, '_cut_approval_waiting', False):
             self.operator_cut_button.parentWidget().layout().activate()
             self.auto_right_scroll.widget().layout().activate()
@@ -1693,9 +1767,22 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
                 stale_seconds=p.stale_seconds,
                 allow_saw_travel=self.dry_run.fresh()
                 and self.dry_run.data.get('STATE') in DRY_TRAVEL,
+                carriage_only=p.manual_saw_active,
             )
             receipt = p.received.get("X") if connected and p.connected and p.compatible else None
-            if state.level == 'healthy' and self.dry_run.sequence:
+            if (
+                self.dry_run.sequence
+                and self.dry_run.sequence.manual_saw
+                and self.dry_run.sequence.stage in (SequenceStage.WAIT_MANUAL_CUT, SequenceStage.WAIT_NEW_BOARD)
+                and self.dry_run.safe_link_for_manual_cut()
+            ):
+                state = HealthState(
+                    'waiting',
+                    'Manual saw — cut by hand, then press Cut Complete'
+                    if self.dry_run.sequence.stage == SequenceStage.WAIT_MANUAL_CUT
+                    else 'Manual saw — carriage at Load; finish cut and load next board',
+                )
+            elif state.level == 'healthy' and self.dry_run.sequence:
                 if self.dry_run.sequence.stage == SequenceStage.WAIT_OPERATOR_CUT:
                     state = HealthState(
                         'waiting',

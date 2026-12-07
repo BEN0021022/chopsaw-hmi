@@ -60,6 +60,7 @@ class TeensyCarriagePanel(QWidget):
         self.full_home_pending = None
         self.profile_pending = None
         self.home_profile_supported=False
+        self.manual_saw_supported=False
         self.home_preferences=lambda:(40,200)
         self.profile_values = dict(PROFILE_DEFAULTS)
         self._profiles_initialized = False
@@ -323,6 +324,7 @@ class TeensyCarriagePanel(QWidget):
         self.connected = connected
         self.compatible = False
         self.home_profile_supported=False
+        self.manual_saw_supported=False
         self.x, self.safety, self.inputs, self.received = {}, {}, {}, {}
         self.pending = None
         self.full_home_pending = None
@@ -345,6 +347,10 @@ class TeensyCarriagePanel(QWidget):
         return self.x.get("ARMED") == "1"
 
     @property
+    def manual_saw_active(self):
+        return self.manual_saw_supported and self.x.get("MANUAL_SAW") == "1"
+
+    @property
     def homing(self):
         return self.x.get("HOME_STATE") in HOME_STAGES
 
@@ -365,11 +371,25 @@ class TeensyCarriagePanel(QWidget):
         """Applied at the main app's serial-write boundary, including programmatic calls."""
         if command in READS or command in STOPS:
             return True
+        if command in ("XMANUAL 0", "XMANUAL 1"):
+            return (
+                self.ready_link()
+                and not self.local_fault
+                and not self.stopping
+                and self.manual_saw_supported
+                and self.x.get("FAULT") == "NONE"
+                and self.safety.get("FAULT") == "NONE"
+                and self.x.get("ALARM_RAW") == "1"
+                and not self.armed
+                and not self.pending
+                and not self.profile_pending
+                and self.x.get("REMAINING") == "0"
+            )
         if (not self.ready_link() or self.local_fault or self.stopping
                 or not self.consent.isChecked() or self.x.get("FAULT") != "NONE"
                 or self.safety.get("FAULT") != "NONE"
-                or self.safety.get("DOOR_CLOSED") != "1"
-                or (self.safety.get("SAW_POSITION") != "UP" and not (command=='KEEPALIVE' and self.return_overlap()))
+                or (not self.manual_saw_active and self.safety.get("DOOR_CLOSED") != "1")
+                or (not self.manual_saw_active and self.safety.get("SAW_POSITION") != "UP" and not (command=='KEEPALIVE' and self.return_overlap()))
                 or self.x.get("ALARM_RAW") != "1"):
             return False
         if self.profile_pending:
@@ -447,6 +467,7 @@ class TeensyCarriagePanel(QWidget):
             self._parallel=compatible and f.get('PARALLEL_RETURN')=='UNPLUGGED_OPERATOR_V1'
             self._auto_return=compatible and f.get('AUTO_RETURN')=='CLAMPED_LAST_CUT_V1'
             self.home_profile_supported=compatible and f.get('HOME_PROFILE')=='EDITABLE_V1'
+            self.manual_saw_supported=compatible and f.get('MANUAL_SAW')=='CARRIAGE_ONLY_V1'
             if self.compatible and not compatible:
                 self.trip_local("Controller identity changed")
             self.compatible = compatible
@@ -522,6 +543,9 @@ class TeensyCarriagePanel(QWidget):
                            (not pending or (auto and f['ARMED']=='0' and f['REMAINING']=='0' and f['RETURN_AT_LOAD']=='0')))
                 except (KeyError,ValueError):valid=False
                 if not valid:self.trip_local('Invalid clamped-return telemetry');return
+            if self.manual_saw_supported and f.get("MANUAL_SAW") not in ("0", "1"):
+                self.trip_local("Invalid manual-saw telemetry")
+                return
             self.x = f
             self.profile_values = profiles
             if not self._profiles_initialized:
@@ -686,8 +710,10 @@ class TeensyCarriagePanel(QWidget):
                 and not self.homing and not self.edge_searching and self.x.get('REMAINING')=='0'
                 and self.x.get('FAULT')=='NONE' and self.x.get('ALARM_RAW')=='1'
                 and self.safety.get('FAULT')=='NONE' and self.safety.get('READY')=='1'
-                and self.safety.get('DOOR_CLOSED')=='1' and self.safety.get('SAW_POSITION')=='UP'
-                and self.inputs.get('SAW_UP')=='0' and self.inputs.get('SAW_DOWN')=='1')
+                and (self.manual_saw_active or (
+                    self.safety.get('DOOR_CLOSED')=='1' and self.safety.get('SAW_POSITION')=='UP'
+                    and self.inputs.get('SAW_UP')=='0' and self.inputs.get('SAW_DOWN')=='1'
+                )))
 
     def full_home(self):
         if not self.can_full_home(): return False

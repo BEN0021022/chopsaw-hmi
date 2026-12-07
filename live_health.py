@@ -47,7 +47,8 @@ def fault(issues):
 
 
 def native_health(*, connected, compatible, records, received, started, now,
-                  local_fault="", sensors=NATIVE_SENSORS, stale_seconds=STALE_SECONDS, allow_saw_travel=False):
+                  local_fault="", sensors=NATIVE_SENSORS, stale_seconds=STALE_SECONDS,
+                  allow_saw_travel=False, carriage_only=False):
     if not connected:
         return HealthState("neutral", "Disconnected")
     if local_fault:
@@ -74,6 +75,8 @@ def native_health(*, connected, compatible, records, received, started, now,
     for rule in sensors:
         if not rule.required:
             continue
+        if carriage_only and rule.key in ("FENCE_DOOR", "SAW_UP", "SAW_DOWN"):
+            continue
         value = records.get(rule.record, {}).get(rule.key)
         if value not in rule.values:
             issues.append(f"{rule.label} data missing or invalid")
@@ -81,21 +84,26 @@ def native_health(*, connected, compatible, records, received, started, now,
             issues.append(rule.fault_text or f"{rule.label} fault")
     inputs = records.get("INPUTS", {})
     safety = records.get("SAFETY", {})
-    if inputs.get("SAW_UP") == inputs.get("SAW_DOWN") == "0":
-        issues.append("Saw position signals conflict")
-    elif not allow_saw_travel and (inputs.get("SAW_UP") == "1" or inputs.get("SAW_DOWN") == "0"):
-        issues.append("Saw not fully UP")  # current carriage-only commissioning policy
-    if safety.get("DOOR_CLOSED") not in ("0", "1"):
-        issues.append("Guard safety data invalid")
-    elif safety["DOOR_CLOSED"] != "1":
-        issues.append("Guard open")
-    if safety.get("SAW_POSITION") not in (('UP','DOWN','BETWEEN') if allow_saw_travel else ('UP',)):
-        issues.append("Saw safety position: " + safety.get("SAW_POSITION", "UNKNOWN"))
+    if not carriage_only:
+        if inputs.get("SAW_UP") == inputs.get("SAW_DOWN") == "0":
+            issues.append("Saw position signals conflict")
+        elif not allow_saw_travel and (inputs.get("SAW_UP") == "1" or inputs.get("SAW_DOWN") == "0"):
+            issues.append("Saw not fully UP")  # current carriage-only commissioning policy
+        if safety.get("DOOR_CLOSED") not in ("0", "1"):
+            issues.append("Guard safety data invalid")
+        elif safety["DOOR_CLOSED"] != "1":
+            issues.append("Guard open")
+        if safety.get("SAW_POSITION") not in (('UP','DOWN','BETWEEN') if allow_saw_travel else ('UP',)):
+            issues.append("Saw safety position: " + safety.get("SAW_POSITION", "UNKNOWN"))
     blocker = safety.get("BLOCKER")
     if blocker not in ("NONE", "ALREADY_ARMED", "DRY_RUN_ACTIVE"):
         issues.append("Interlock: " + (blocker or "UNKNOWN"))
     issues = list(dict.fromkeys(issues))
-    return fault(issues) if issues else HealthState("healthy", "System healthy")
+    if issues:
+        return fault(issues)
+    if carriage_only:
+        return HealthState("healthy", "Manual saw (carriage only) — pneumatics locked OFF")
+    return HealthState("healthy", "System healthy")
 
 
 def simulator_data_valid(fields):

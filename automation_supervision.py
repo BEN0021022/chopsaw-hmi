@@ -107,6 +107,7 @@ class Context:
     config_revision: int = 0
     holding_channels: tuple[int, ...] = (1,)
     held_channels: tuple[int, ...] = ()
+    manual_saw: bool = False
 
 
 @dataclass(frozen=True)
@@ -164,8 +165,11 @@ def validate_next_action(ctx, action):
         return Decision(Outcome.BLOCK,'UNKNOWN_ACTION','No commissioned policy exists for this action.')
     if not (ctx.fresh and ctx.reference_known and ctx.position is not None and math.isfinite(ctx.position) and ctx.fault_free):
         return Decision(Outcome.BLOCK,'STATE_UNKNOWN','Fresh, homed, fault-free machine state is required.')
-    if not ctx.door_closed: return Decision(Outcome.BLOCK,'GUARD_OPEN','Guard is open.')
-    if not ctx.saw_up or not ctx.trigger_off or not ctx.carriage_idle:
+    if not (ctx.manual_saw and action == 'feed'):
+        if not ctx.door_closed: return Decision(Outcome.BLOCK,'GUARD_OPEN','Guard is open.')
+        if not ctx.saw_up:
+            return Decision(Outcome.BLOCK,'MACHINE_BUSY','Saw must be UP, trigger released and carriage stationary before this action.')
+    if not ctx.trigger_off or not ctx.carriage_idle:
         return Decision(Outcome.BLOCK,'MACHINE_BUSY','Saw must be UP, trigger released and carriage stationary before this action.')
     if action=='cut':
         if not ctx.geometry.verified: return assess_main_clamp(ctx)

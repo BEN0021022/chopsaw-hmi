@@ -45,15 +45,15 @@ class Interlocks {
   Inputs inputs = {false, false, false};
   StableAssertion door, up, down;
 
-  void tick(Inputs sample, uint32_t now, bool authorizedReturnCut=false) {
+  void tick(Inputs sample, uint32_t now, bool authorizedReturnCut=false, bool carriageOnly=false) {
     inputs = sample;
     door.update(sample.doorClosed, now);
     up.update(sample.sawUp, now);
     down.update(sample.sawDown, now);
     if (armed) {
-      if (!sample.doorClosed) trip(Fault::DoorOpen, now);
-      else if (sample.sawUp && sample.sawDown) trip(Fault::PositionConflict, now);
-      else if (!authorizedReturnCut && travel == Travel::Idle && (!sample.sawUp || sample.sawDown))
+      if (!carriageOnly && !sample.doorClosed) trip(Fault::DoorOpen, now);
+      else if (!carriageOnly && sample.sawUp && sample.sawDown) trip(Fault::PositionConflict, now);
+      else if (!carriageOnly && !authorizedReturnCut && travel == Travel::Idle && (!sample.sawUp || sample.sawDown))
         trip(Fault::PositionLost, now);
       else if (static_cast<uint32_t>(now - lastKeepalive) >= WatchdogMs)
         trip(Fault::Watchdog, now);
@@ -74,32 +74,32 @@ class Interlocks {
     }
   }
 
-  bool readyToReset() const {
-    return !armed && !anyOutput() && door.stable && up.stable &&
-           !inputs.sawDown && travel == Travel::Idle;
+  bool readyToReset(bool carriageOnly=false) const {
+    return !armed && !anyOutput() && travel == Travel::Idle &&
+           (carriageOnly || (door.stable && up.stable && !inputs.sawDown));
   }
 
-  bool readyToArm() const { return fault == Fault::None && readyToReset(); }
+  bool readyToArm(bool carriageOnly=false) const { return fault == Fault::None && readyToReset(carriageOnly); }
 
-  const char *blocker() const {
+  const char *blocker(bool carriageOnly=false) const {
     if (fault != Fault::None) return faultName();
-    if (!door.stable) return "DOOR_OPEN";
-    if (inputs.sawUp && inputs.sawDown) return "POSITION_CONFLICT";
+    if (!carriageOnly && !door.stable) return "DOOR_OPEN";
+    if (!carriageOnly && inputs.sawUp && inputs.sawDown) return "POSITION_CONFLICT";
     if (travel == Travel::Return) return "RETURN_PENDING";
-    if (!up.stable || inputs.sawDown) return "SAW_NOT_UP";
+    if (!carriageOnly && (!up.stable || inputs.sawDown)) return "SAW_NOT_UP";
     if (armed) return "ALREADY_ARMED";
     return "NONE";
   }
 
-  bool arm(uint32_t now) {
-    if (!readyToArm()) return false;
+  bool arm(uint32_t now, bool carriageOnly=false) {
+    if (!readyToArm(carriageOnly)) return false;
     armed = true;
     lastKeepalive = now;
     return true;
   }
 
-  bool reset() {
-    if (!readyToReset()) return false;
+  bool reset(bool carriageOnly=false) {
+    if (!readyToReset(carriageOnly)) return false;
     fault = Fault::None;
     return true;  // deliberately does not arm or energize anything
   }
