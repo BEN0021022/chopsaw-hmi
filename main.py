@@ -998,6 +998,11 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
                     self.set_pill(self.status_label, "SIM MODE", "#f59e0b", fg="#0f172a")
                 else:
                     self.ser = serial.Serial(port_name, BAUD_RATE, timeout=0.15, write_timeout=1)
+                    if hasattr(self.ser, "set_buffer_size"):
+                        try:
+                            self.ser.set_buffer_size(rx_size=65536, tx_size=16384)
+                        except (serial.SerialException, OSError, AttributeError):
+                            pass
                     self.set_pill(self.status_label, "Connected", "#22c55e", fg="#0f172a")
                 self.listener_stop_event = threading.Event()
                 self.connect_button.setText("Disconnect")

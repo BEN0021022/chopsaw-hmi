@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import math
 import re
 import secrets
+import serial
 import time
 from datetime import datetime, timezone
 from dataclasses import asdict, replace
@@ -336,9 +337,14 @@ class NativeDryRun(QObject):
             self.message='Timing delays must be 0–5000 ms; travel limits 100–5000 ms.'; self.changed.emit(); return False
         self.token=secrets.randbelow(0x7ffffffe)+1; self.loaded=values
         self.pending={'kind':'config','at':time.monotonic()}
+        real_serial = isinstance(self.owner.ser, serial.Serial)
         for index,value in enumerate(values):
             if not self.owner.send_command(f'DSET {index} {value}'):
                 self.stop('Timing transfer failed'); return False
+            if real_serial:
+                # Pace DSET commands slightly so the Teensy's per-command telemetry
+                # replies do not flood the host USB CDC RX buffer in one 24 KB burst.
+                time.sleep(0.005)
         if not self.owner.send_command(f'DCOMMIT {self.token}'):
             self.stop('Timing commit failed'); return False
         self.message='Waiting for controller timing acknowledgment.'; self.changed.emit(); return True

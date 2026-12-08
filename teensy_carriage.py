@@ -477,6 +477,10 @@ class TeensyCarriagePanel(QWidget):
                        "EDGE_VALID", "EDGE_MILLI", "TRUING_MILLI", "SENSOR_OFFSET_MILLI", "TRIM_MILLI",
                        "JOG_PULSES", "JOG_TIME_US", "JOG_PEAK_PPS", "JOG_LATE_US", *PROFILE_FIELDS)
             if any(parse_int(f.get(k)) is None for k in numeric) or f.get("CAL_SPI") != "127.12":
+                bad = [k for k in numeric if parse_int(f.get(k)) is None]
+                if f.get("CAL_SPI") != "127.12":
+                    bad.append(f"CAL_SPI={f.get('CAL_SPI')!r}")
+                self.log(f"Invalid BENCH_X ({len(line)} chars); bad/missing={bad[:8]}; raw={line[:160]!r}")
                 self.trip_local("Invalid carriage telemetry")
                 return
             if any(f.get(k) not in ("0", "1") for k in (*numeric[:9], "JOG_READY", "POS_KNOWN", "EDGE_VALID")):

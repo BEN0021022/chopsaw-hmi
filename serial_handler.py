@@ -114,10 +114,13 @@ def _dispatch_line(line: str, signal_bridge: SignalBridge):
 
 def listen_for_data(ser, signal_bridge, stop_event=None):
     """
-    Listen for incoming lines from a real Serial port (blocking timeout read,
-    no 10 ms polling jitter) or a non-blocking VirtualController.
+    Listen for incoming lines from a real Serial port (chunked blocking reads
+    with strict newline framing — avoids 1-byte readline() overhead, Windows
+    4 KB usbser.sys RX overflows on multi-record bursts, and partial-line
+    dispatch on read timeout) or a non-blocking VirtualController.
     """
     blocking_serial = isinstance(ser, serial.Serial)
+    rx_buffer = bytearray()
     while stop_event is None or not stop_event.is_set():
         try:
             if not ser.is_open:
@@ -125,12 +128,25 @@ def listen_for_data(ser, signal_bridge, stop_event=None):
                     _safe_emit(signal_bridge.disconnected, "Serial port closed.")
                 break
             if blocking_serial:
-                raw = ser.readline()
-                if not raw:
+                waiting = ser.in_waiting
+                chunk = ser.read(waiting if waiting > 0 else 1)
+                if not chunk:
                     continue
-                line = raw.decode('utf-8', errors='ignore').strip()
-                if line:
-                    _dispatch_line(line, signal_bridge)
+                extra = ser.in_waiting
+                if extra > 0:
+                    chunk += ser.read(extra)
+                rx_buffer.extend(chunk)
+                while True:
+                    nl = rx_buffer.find(b'\n')
+                    if nl < 0:
+                        break
+                    raw_line = bytes(rx_buffer[:nl])
+                    del rx_buffer[:nl + 1]
+                    line = raw_line.decode('utf-8', errors='ignore').strip()
+                    if line:
+                        _dispatch_line(line, signal_bridge)
+                if len(rx_buffer) > 65536:
+                    rx_buffer.clear()
             elif ser.in_waiting > 0:
                 line = ser.readline().decode('utf-8', errors='ignore').strip()
                 if line:
