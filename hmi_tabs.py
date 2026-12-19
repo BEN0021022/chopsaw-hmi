@@ -12,7 +12,6 @@ from PyQt6.QtWidgets import (
     QLabel,
     QProgressBar,
     QPushButton,
-    QRadioButton,
     QScrollArea,
     QSizePolicy,
     QTabWidget,
@@ -24,6 +23,7 @@ from PyQt6.QtWidgets import (
 )
 
 from _version import __version__ as APP_VERSION
+from auto_touch import AutomaticLayout, TouchCheckBox, TouchRadioButton
 from manual_pneumatics import ManualPneumatics
 from pneumatic_timing import CylinderTimingPanel
 from sim_view import SawSimWidget
@@ -495,7 +495,7 @@ def build_auto_tab(w):
     w.board_size_radios = []
     for i, (label, board_length, load_pos) in enumerate(w.board_load_options):
         text = label if load_pos is None else f'{label} ({load_pos:.2f}")'
-        radio = QRadioButton(text)
+        radio = TouchRadioButton(text)
         radio.setStyleSheet(radio_style)
         radio.setChecked(i == 0)
         radio.toggled.connect(w.update_cut_list_display)
@@ -541,9 +541,9 @@ def build_auto_tab(w):
         actions.addWidget(button, index // 2, index % 2)
     cyc.insertLayout(1, actions)
 
-    w.repeat_pattern = QCheckBox('Repeat cut list on each new board')
-    w.clear_between_boards = QCheckBox('Clear sensor zone between boards')
-    w.clear_at_list_end = QCheckBox('Clear sensor zone at end of finite list')
+    w.repeat_pattern = TouchCheckBox('Repeat cut list on each new board')
+    w.clear_between_boards = TouchCheckBox('Clear sensor zone between boards')
+    w.clear_at_list_end = TouchCheckBox('Clear sensor zone at end of finite list')
     w.clear_at_list_end.setToolTip('Repeat mode uses the between-boards option at each pattern boundary.')
     for key, checkbox, default in (
         ('repeat_pattern', w.repeat_pattern, False),
@@ -607,6 +607,10 @@ def build_auto_tab(w):
         w.auto_modes.addTab(page, name)
         w.auto_mode_pages.append(page)
     w.auto_mode_pages[0].layout().addWidget(panel)
+    w.automatic_layout = AutomaticLayout(
+        w, top_row, left_col, jog, g1, g2,
+        classic=(cyc, top_button_layout, actions, radio_layout, sv, left_col),
+    )
     w.auto_modes.currentChanged.connect(w.change_auto_page)
     outer_layout.addWidget(w.auto_modes)
     return outer

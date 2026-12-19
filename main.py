@@ -517,6 +517,7 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
                     d.intervention.pause()
                 d.sequence.semi = index == 1
         self.auto_mode_pages[index].layout().addWidget(self._auto_shared_panel)
+        self.automatic_layout.sync()
         self.sync_manual_saw_mode()
         self.refresh_teensy_tabs()
 
@@ -566,6 +567,7 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
         manual_ready = connected and capabilities.manual_motion_ready
         auto_ready = connected and capabilities.automatic_cycle_ready
         native_manual = controller.key == TEENSY_CARRIAGE
+        self.automatic_layout.sync()
         self.cylinder_timing.set_simulator_mode(isinstance(self.ser, VirtualController))
         self.tabs.setTabText(
             self.tabs.indexOf(self.legacy_tab), "MANUAL" if native_manual else "MANUAL / SIM"
@@ -1574,6 +1576,7 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
         self.auto_jog_input.setEnabled(not busy)
         self.auto_jog_left_btn.setText("Home")
         self.auto_jog_right_btn.setText("Saw")
+        self.automatic_layout.refresh_controls()
         for radio, _, _ in self.board_size_radios:
             radio.setEnabled(not busy)
         self.keypad.setEnabled(link)
@@ -1721,7 +1724,9 @@ class MinimalHMI(SimulatorCycleMixin, QMainWindow):
             else 'Enabled when the cycle is waiting for cut approval. You can jog to adjust the positioned cut first.'
         )
         approval_wait = waiting or semi_wait or manual_wait
-        if approval_wait and not getattr(self, '_cut_approval_waiting', False):
+        if self.automatic_layout.active:
+            self.automatic_layout.refresh(approval_wait)
+        elif approval_wait and not getattr(self, '_cut_approval_waiting', False):
             self.operator_cut_button.parentWidget().layout().activate()
             self.auto_right_scroll.widget().layout().activate()
             self.auto_right_scroll.ensureWidgetVisible(self.operator_cut_button)
